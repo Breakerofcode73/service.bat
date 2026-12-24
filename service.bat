@@ -1,5 +1,7 @@
 @echo off
 set "LOCAL_VERSION=2.0.0"
+set "ROOT_FWD=%~dp0"
+set "ROOT_FWD=%ROOT_FWD:\=/%"
 :: External commands
 if "%~1"=="status_zapret" (
 call :test_service zapret soft
@@ -65,6 +67,7 @@ call :check_command chcp
 call :check_command find
 call :check_command findstr
 call :check_command netsh
+call :check_command sc
 call :load_user_lists
 echo Running with administrator privileges.
 :: MENU ================================
@@ -155,13 +158,13 @@ echo video.twimg.com>"%LISTS_PATH%list-x-media.txt"
 exit /b
 :: TCP ENABLE ==========================
 :tcp_enable
-chcp 437 > nul
+chcp 437 > nul < nul
 netsh interface tcp show global | findstr /i "timestamps" | findstr /i "enabled" > nul || netsh interface tcp set global timestamps=enabled > nul 2>&1
 exit /b
 :: STATUS ==============================
 :service_status
 cls
-chcp 437 > nul
+chcp 437 > nul < nul
 sc query "zapret" >nul 2>&1
 if !errorlevel!==0 (
 for /f "tokens=2*" %%A in ('reg query "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtube 2^>nul') do echo Service strategy installed from "%%B"
@@ -203,45 +206,60 @@ exit /b
 :: REMOVE ==============================
 :service_remove
 cls
-chcp 65001 > nul
+chcp 65001 > nul < nul
+cd /d "%~dp0"
+set "BIN_PATH=%~dp0bin\"
 set SRVCNAME=zapret
-sc query "!SRVCNAME!" >nul 2>&1
-if !errorlevel!==0 (
-net stop %SRVCNAME%
-sc delete %SRVCNAME%
+call :svc_query "!SRVCNAME!"
+if "!SVC_QUERY_RC!"=="1" (
+echo Service "!SRVCNAME!" is not installed.
+) else if "!SVC_QUERY_RC!"=="2" (
+echo [WARN] Could not query service status.
 ) else (
-echo Service "%SRVCNAME%" is not installed.
+echo Removing service "!SRVCNAME!"...
+call :svc_stop "!SRVCNAME!"
+if errorlevel 1 echo [WARN] The service could not be stopped cleanly.
+call :svc_delete "!SRVCNAME!"
+if errorlevel 1 (
+echo.
+echo [STOP] Service "!SRVCNAME!" is still present.
+echo It may be marked for deletion or held by another process.
+echo Close Services and Task Manager, reboot Windows, then run Remove Services again.
+) else (
+echo [OK] Service "!SRVCNAME!" removed.
 )
-tasklist | findstr /I /L /C:"winws.exe" /C:"winws2.exe" > nul
-if !errorlevel!==0 (
-taskkill /IM winws.exe /IM winws2.exe /F > nul 2>&1
 )
-sc query "WinDivert" >nul 2>&1
-if !errorlevel!==0 (
-net stop "WinDivert"
-sc query "WinDivert" >nul 2>&1
-if !errorlevel!==0 (
-sc delete "WinDivert"
-)
-)
-net stop "WinDivert14" >nul 2>&1
-sc delete "WinDivert14" >nul 2>&1
+echo Cleaning up local winws processes...
+call :svc_kill_local
+call :cleanup_windivert
+echo.
+echo Done.
 pause
 goto menu
 :: INSTALL =============================
 :service_install
 cls
-chcp 437 > nul
+chcp 437 > nul < nul
 cd /d "%~dp0"
+call :check_extracted
 call :load_user_lists
+call :game_switch_status
 set "BIN_PATH=%~dp0bin\"
 set "LISTS_PATH=%~dp0lists\"
+if not exist "%~dp0utils\" mkdir "%~dp0utils" >nul 2>&1
 echo Pick one of the options:
 set "count=0"
-for /f "delims=" %%F in ('powershell -NoProfile -Command "Get-ChildItem -LiteralPath '.' -Filter '*.bat' | Where-Object { $_.Name -notlike 'service*' } | Sort-Object { [Regex]::Replace($_.Name, '(\d+)', { $args[0].Value.PadLeft(8, '0') }) } | ForEach-Object { $_.Name }"') do (
+for /f "delims=" %%F in ('dir /b /on "%~dp0*.bat" 2^>nul ^| findstr /v /i /b "service"') do (
 set /a count+=1
 echo   !count!. %%F
 set "file!count!=%%F"
+)
+if !count! EQU 0 (
+echo.
+echo [STOP] No strategy .bat files were found in "%~dp0".
+echo Extract the release archive completely.
+pause
+goto menu
 )
 echo   0. Back
 echo.
@@ -255,6 +273,21 @@ echo Invalid option. Returning to the main menu.
 pause
 goto menu
 )
+
+:: ---- Безопасное чтение выбранного .bat ----
+:: Копируем файл во временную копию с ASCII-именем, чтобы пробелы и
+:: скобки в оригинальном имени (например "general (ALT10).bat") не
+:: ломали парсер cmd.exe в конструкции for /f ... in ("...").
+set "SAFE_BAT=%TEMP%\zapret_sel_%RANDOM%%RANDOM%.bat"
+copy /y "!selectedFile!" "!SAFE_BAT!" >nul 2>&1
+if errorlevel 1 (
+echo.
+echo [STOP] Could not prepare "!selectedFile!" for reading.
+echo Check file permissions, then try again.
+pause
+goto menu
+)
+
 call :youtube_ws_status
 call :discord_strategy_status
 call :xcdn_status
@@ -263,10 +296,21 @@ call :tls_status_domain
 call :tls_status_ip
 call :tls_status_twitter
 call :tls_apply
+:: fallback for empty placeholders from damaged utils\*.enabled files
+if not defined TwitterActions set "TwitterActions=--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3 --lua-desync=fake:blob=tls_sochi_park:tcp_seq=-10000:tcp_ack=-66000:repeats=6 --lua-desync=multidisorder:pos=1,midsld"
+if not defined DomainTlsActions set "DomainTlsActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
+if not defined IpTlsActions set "IpTlsActions=%DomainTlsActions%"
+if not defined DiscordStrategyActions set "DiscordStrategyActions=--lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000"
+set "ARGS_FILE=%~dp0utils\args.cfg"
+set "NEW_ARGS_FILE=%~dp0utils\args.cfg.new"
+
+:: --chdir без значения (как в рабочем оригинале). Все пути в args.cfg
+:: абсолютные, поэтому --chdir — только страховка для Lua-модулей.
 set "args=--chdir"
 set "capture=0"
 set QUOTE="
-for /f "usebackq tokens=*" %%a in ("!selectedFile!") do (
+> "!NEW_ARGS_FILE!" echo --chdir
+for /f "usebackq tokens=*" %%a in ("!SAFE_BAT!") do (
 set "line=%%a"
 if !capture!==0 if /i "!line:~0,6!"=="start " (
 set "tail=!line:*winws2.exe"=!"
@@ -283,9 +327,9 @@ set "capture=2"
 )
 if "!line:~0,1!"==" " set "line=!line:~1!"
 if "!line:~-1!"==" " set "line=!line:~0,-1!"
-set "line=!line:%%BIN%%=.\!"
-set "line=!line:%%LISTS%%=..\lists\!"
-set "line=!line:%%LUA%%=..\lua\!"
+set "line=!line:%%BIN%%=%ROOT_FWD%bin/!"
+set "line=!line:%%LISTS%%=%ROOT_FWD%lists/!"
+set "line=!line:%%LUA%%=%ROOT_FWD%lua/!"
 set "line=!line:%%GameFilter%%=%GameFilter%!"
 set "line=!line:%%GameFilterTCP%%=%GameFilterTCP%!"
 set "line=!line:%%GameFilterUDP%%=%GameFilterUDP%!"
@@ -297,28 +341,42 @@ set "line=!line:%%XmediaProfile%%=%XmediaProfile%!"
 set "line=!line:%%DomainTlsActions%%=%DomainTlsActions%!"
 set "line=!line:%%IpTlsActions%%=%IpTlsActions%!"
 set "line=!line:%%TwitterActions%%=%TwitterActions%!"
+if defined line (
+>> "!NEW_ARGS_FILE!" echo !line!
+)
 set "args=!args! !line!"
 )
 )
+del /f /q "!SAFE_BAT!" >nul 2>&1
 if not !capture!==2 (
 echo Could not read the winws2 command from "!selectedFile!".
+del /f /q "!NEW_ARGS_FILE!" >nul 2>&1
 pause
 goto menu
 )
 set "ARGS=!args:%QUOTE%=\%QUOTE%!"
 
-:: ---- GUARD против ошибки 87 (SCM rejects binPath) ----
-:: fallback пустых плейсхолдеров: неизвестный/повреждённый флаг в utils\*.enabled
-:: оставляет TlsAct пустым -> мусорный токен/разбаланс кавычек -> 87.
-if not defined TwitterActions set "TwitterActions=--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3 --lua-desync=fake:blob=tls_sochi_park:tcp_seq=-10000:tcp_ack=-66000:repeats=6 --lua-desync=multidisorder:pos=1,midsld"
-if not defined DomainTlsActions set "DomainTlsActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
-if not defined IpTlsActions set "IpTlsActions=%DomainTlsActions%"
-if not defined DiscordStrategyActions set "DiscordStrategyActions=--lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000"
+:: make sure parsing produced a usable config before touching the service
+set "CFG_SIZE=0"
+if exist "!NEW_ARGS_FILE!" for %%Z in ("!NEW_ARGS_FILE!") do set "CFG_SIZE=%%~zZ"
+if not defined CFG_SIZE set "CFG_SIZE=0"
+if !CFG_SIZE! LSS 10 (
+echo.
+echo [STOP] Generated config file "!NEW_ARGS_FILE!" is empty or missing.
+del /f /q "!NEW_ARGS_FILE!" >nul 2>&1
+pause
+goto menu
+)
 
-:: путь с пробелом/&/кириллицей -> SCM возвращает 87 на binPath
+:: ---- GUARD: safe path for the service binary ----
+
+:: путь с пробелом/&/кириллицей -> SCM возвращает 87 на binPath.
+:: Проверяем ВЫВОД PowerShell, а не только код возврата.
 set "ZAPRET_BINPATH=!BIN_PATH!"
-powershell -NoProfile -Command "if ($env:ZAPRET_BINPATH -match '[& ]|[\u0400-\u04FF]') { exit 1 } else { exit 0 }"
-if errorlevel 1 (
+set "BADPATH="
+for /f "usebackq delims=" %%G in (`powershell -NoProfile -Command "try { if ($env:ZAPRET_BINPATH -match '[& ]|[\u0400-\u04FF]') { 'BAD' } else { 'OK' } } catch { 'PSFAIL' }" 2^>nul`) do set "BADPATH=%%G"
+
+if /i "!BADPATH!"=="BAD" (
 echo.
 echo [STOP] The install path contains spaces, ^& or Cyrillic characters.
 echo SCM rejects such binPath with error 87. Move zapret to a plain path,
@@ -327,40 +385,142 @@ echo Path checked: !BIN_PATH!
 pause
 goto menu
 )
+:: Если PowerShell вернул PSFAIL или вообще ничего - уходим в cmd-fallback.
+if /i not "!BADPATH!"=="OK" (
+echo.
+echo [WARN] PowerShell path check failed. Using cmd fallback.
+set "PBAD="
+set "PCHK=!BIN_PATH: =!"
+if not "!PCHK!"=="!BIN_PATH!" set "PBAD=1"
+set "PCHK=!BIN_PATH:&=!"
+if not "!PCHK!"=="!BIN_PATH!" set "PBAD=1"
+if defined PBAD (
+echo [STOP] Path contains space or '^&'. Move to C:\zapret and retry.
+pause
+goto menu
+)
+)
 
 if not exist "!BIN_PATH!winws2.exe" (
 echo [STOP] winws2.exe not found in bin folder. Extract the release archive.
 pause
 goto menu
 )
+
 :: ---- END GUARD ----
 
 call :tcp_enable
 echo Final args: !ARGS!
 set SRVCNAME=zapret
-net stop %SRVCNAME% >nul 2>&1
-sc delete %SRVCNAME% >nul 2>&1
-sc create %SRVCNAME% binPath= "\"!BIN_PATH!winws2.exe\" !ARGS!" DisplayName= "zapret" start= auto
+
+:: Stop and remove the previous service before replacing its configuration.
+call :svc_stop "!SRVCNAME!"
 if errorlevel 1 (
 echo.
-echo [STOP] sc create failed. If the code is 87, the binPath is still invalid.
-echo Causes: path with spaces/^&/Cyrillic, incompatible .bat for this service.bat,
-echo or an empty placeholder that produced unbalanced quotes.
-echo The full assembled args are printed above - inspect them.
+echo [STOP] The existing service could not be stopped.
+echo Close Services and Task Manager, or reboot Windows, then retry.
 pause
 goto menu
 )
-sc description %SRVCNAME% "Zapret DPI bypass software"
-sc start %SRVCNAME%
-for %%F in ("!file%choice%!") do (
-set "filename=%%~nF"
+:: Даём процессу winws2.exe полностью завершиться до cleanup_windivert,
+:: иначе cleanup увидит ещё живой процесс и ошибочно вернёт 1.
+ping -n 3 127.0.0.1 >nul
+
+:: A previous failed start can leave the WinDivert kernel driver behind.
+call :cleanup_windivert
+if errorlevel 2 (
+echo.
+echo [STOP] WinDivert could not be removed.
+echo Reboot Windows, then run Install Service again.
+pause
+goto menu
 )
-reg add "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtube /t REG_SZ /d "!filename!" /f
+if errorlevel 1 (
+echo.
+echo [STOP] Another winws process is still running.
+echo Close the manual strategy or wait for the old service process to exit, then retry.
+pause
+goto menu
+)
+
+call :svc_delete "!SRVCNAME!"
+if errorlevel 1 (
+echo.
+echo [STOP] Service "!SRVCNAME!" is still marked as installed or deleted.
+echo Close Services and Task Manager, or reboot Windows, then retry.
+pause
+goto menu
+)
+
+:: The service points to a short config path, so long strategies cannot
+:: exceed the Windows service ImagePath limit.
+if exist "!ARGS_FILE!" copy /y "!ARGS_FILE!" "!ARGS_FILE!.bak" >nul 2>&1
+move /y "!NEW_ARGS_FILE!" "!ARGS_FILE!" >nul
+if errorlevel 1 (
+echo.
+echo [STOP] Could not write "!ARGS_FILE!".
+echo Check that utils is writable and try again.
+pause
+goto menu
+)
+
+sc create !SRVCNAME! binPath= "\"!BIN_PATH!winws2.exe\" @\"!ARGS_FILE!\"" DisplayName= "zapret" start= auto
+set "SC_RC=!errorlevel!"
+if not "!SC_RC!"=="0" (
+echo.
+echo [STOP] sc create failed with code !SC_RC!.
+if "!SC_RC!"=="1072" echo Service is marked for deletion. Close Services and Task Manager, then reboot Windows.
+if "!SC_RC!"=="1073" echo Service already exists. Run Remove Services, then try again.
+if "!SC_RC!"=="5" echo Access is denied. Run service.bat as Administrator.
+if "!SC_RC!"=="87" echo Invalid service path or arguments. Check "!ARGS_FILE!".
+if "!SC_RC!"=="1783" echo Windows rejected the service data. Check "!ARGS_FILE!".
+echo Config: !ARGS_FILE!
+pause
+goto menu
+)
+
+sc description !SRVCNAME! "Zapret DPI bypass software" >nul 2>&1
+for %%F in ("!file%choice%!") do set "filename=%%~nF"
+reg add "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtube /t REG_SZ /d "!filename!" /f >nul 2>&1
+
+echo [OK] Service created. Starting...
+sc start !SRVCNAME!
+set "START_RC=!errorlevel!"
+if not "!START_RC!"=="0" (
+echo.
+echo [WARN] sc start returned code !START_RC!.
+if "!START_RC!"=="87" echo winws2.exe rejected the startup parameters. Test it manually with the command below.
+echo The service was created but did not start. Check:
+echo   "!BIN_PATH!winws2.exe" @"!ARGS_FILE!"
+sc query "!SRVCNAME!"
+pause
+goto menu
+)
+call :svc_wait "!SRVCNAME!" RUNNING 20
+if errorlevel 1 (
+echo.
+echo [WARN] Service did not reach RUNNING within 20 seconds.
+sc query "!SRVCNAME!"
+echo Check the generated config: !ARGS_FILE!
+pause
+goto menu
+)
+ping -n 3 127.0.0.1 >nul
+call :svc_query "!SRVCNAME!"
+if /i not "!SERVICE_STATE!"=="RUNNING" (
+echo.
+echo [WARN] Service started but is no longer RUNNING.
+sc query "!SRVCNAME!"
+echo Check the generated config: !ARGS_FILE!
+pause
+goto menu
+)
+echo [OK] Service is running.
 pause
 goto menu
 :: CHECK UPDATES =======================
 :service_check_updates
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 set "GITHUB_VERSION_URL=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/.service/version.txt"
 set "GITHUB_RELEASE_URL=https://github.com/Flowseal/zapret-discord-youtube/releases/tag/"
@@ -387,7 +547,7 @@ pause
 goto menu
 :: DIAGNOSTICS =========================
 :service_diagnostics
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 call :PrintGreen "Zapret is installed in: '%~dp0'"
 echo:
@@ -650,7 +810,7 @@ pause
 goto menu
 :: GAME SWITCH ========================
 :game_switch_status
-chcp 437 > nul
+chcp 437 > nul < nul
 set "gameFlagFile=%~dp0utils\game_filter.enabled"
 set "GameFilterMode=disabled"
 set "GameFilterTCPRange=1024-65535"
@@ -696,7 +856,7 @@ set "GameFilterMode=disabled"
 )
 exit /b
 :game_switch
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 call :game_switch_status
 echo Select game filter option:
@@ -842,18 +1002,19 @@ set "YoutubeWSOptions="
 set "YoutubeWSProfile="
 for /f "tokens=2 delims==" %%A in ('findstr /i /r /x /c:"mode=[a-z][a-z0-9-]*" "%YoutubeWSFile%" 2^>nul') do set "YoutubeWSRequestedMode=%%A"
 if not exist "%YoutubeWSFile%" set "YoutubeWSRequestedMode=ws-disorder"
+if not defined YoutubeWSRequestedMode set "YoutubeWSRequestedMode=ws-disorder"
 call :youtube_ws_mode disabled
 call :youtube_ws_mode ws-fake "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero" "--blob=gz:0x00000000"
 call :youtube_ws_mode ws-disorder "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero"
 call :youtube_ws_mode ws-disorder2 "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero"
 call :youtube_ws_mode ws-fakedsplit "--lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000"
-call :youtube_ws_mode ws-hs "--lua-desync=split_handshake:mode=sni:disorder=1" "--lua-init=@..\lua\desync_util.lua --lua-init=@..\lua\tls_layout.lua --lua-init=@..\lua\split_handshake.lua"
-call :youtube_ws_mode ws-fhs "--lua-desync=fake_split_handshake:mode=sni:fake_mode=len:disorder=1:fake_repeats=2:fake_ttl=8:ip_id=zero:tcp_ts=-600000" "--lua-init=@..\lua\desync_util.lua --lua-init=@..\lua\tls_layout.lua --lua-init=@..\lua\fake_split_handshake.lua"
-call :youtube_ws_mode ws-chunk "--lua-desync=bounded_chunk_split:chunk_size=64:max_chunks=16" "--lua-init=@..\lua\bounded_chunk_split.lua"
-call :youtube_ws_mode ws-tlsgen "--lua-desync=fake_tls_clienthello:blob=fake_tls:domain=www.google.com:fingerprint=chromium:kyber=1 --lua-desync=fake:blob=fake_tls:tcp_ts=-600000:repeats=2 --lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero" "--lua-init=@..\lua\tls_gen.lua"
+call :youtube_ws_mode ws-hs "--lua-desync=split_handshake:mode=sni:disorder=1" "--lua-init=@%ROOT_FWD%lua/desync_util.lua --lua-init=@%ROOT_FWD%lua/tls_layout.lua --lua-init=@%ROOT_FWD%lua/split_handshake.lua"
+call :youtube_ws_mode ws-fhs "--lua-desync=fake_split_handshake:mode=sni:fake_mode=len:disorder=1:fake_repeats=2:fake_ttl=8:ip_id=zero:tcp_ts=-600000" "--lua-init=@%ROOT_FWD%lua/desync_util.lua --lua-init=@%ROOT_FWD%lua/tls_layout.lua --lua-init=@%ROOT_FWD%lua/fake_split_handshake.lua"
+call :youtube_ws_mode ws-chunk "--lua-desync=bounded_chunk_split:chunk_size=64:max_chunks=16" "--lua-init=@%ROOT_FWD%lua/bounded_chunk_split.lua"
+call :youtube_ws_mode ws-tlsgen "--lua-desync=fake_tls_clienthello:blob=fake_tls:domain=www.google.com:fingerprint=chromium:kyber=1 --lua-desync=fake:blob=fake_tls:tcp_ts=-600000:repeats=2 --lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero" "--lua-init=@%ROOT_FWD%lua/tls_gen.lua"
 if not exist "%YoutubeWSFile%" call :save_youtube_ws_settings
 if /i "%YoutubeWSMode%"=="disabled" exit /b 0
-set "YoutubeWSOptions=--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"..\lua\wssize-retry.lua""
+set "YoutubeWSOptions=--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"%ROOT_FWD%lua/wssize-retry.lua""
 if defined YoutubeWSExtra set "YoutubeWSOptions=%YoutubeWSOptions% %YoutubeWSExtra%"
 set "YoutubeWSProfile=--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --lua-desync=wssize_first_retry --lua-desync=wssize_fixer:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --new"
 exit /b 0
@@ -963,8 +1124,8 @@ if /i "%XcdnReq%"=="fhs" set "XcdnMode=fhs"
 call :xmode_actions %XcdnMode% cdn
 set "XcdnActions=%TlsAct%"
 set "XcdnProfile="
-if /i not "%XcdnMode%"=="disabled" set "XcdnProfile=--name=XCDN --filter-tcp=80,443 --hostlist=..\lists\list-x-cdn.txt --import=h --payload=tls_client_hello %XcdnActions% --new "
-set "XcdnProfile=%XcdnProfile%--name=XCDN-Quic --filter-udp=443 --hostlist=..\lists\list-x-cdn.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_steamcomm:repeats=6 --lua-desync=fake:blob=quic_5ka:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
+if /i not "%XcdnMode%"=="disabled" set "XcdnProfile=--name=XCDN --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=tls_client_hello %XcdnActions% --new "
+set "XcdnProfile=%XcdnProfile%--name=XCDN-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_steamcomm:repeats=6 --lua-desync=fake:blob=quic_5ka:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
 exit /b 0
 :xmedia_status
 set "XmediaFile=%~dp0utils\xmedia.enabled"
@@ -983,8 +1144,8 @@ if /i "%XmediaReq%"=="fhs" set "XmediaMode=fhs"
 call :xmode_actions %XmediaMode% media
 set "XmediaActions=%TlsAct%"
 set "XmediaProfile="
-if /i not "%XmediaMode%"=="disabled" set "XmediaProfile=--name=XMEDIA --filter-tcp=80,443 --hostlist=..\lists\list-x-media.txt --import=h --payload=tls_client_hello %XmediaActions% --new "
-set "XmediaProfile=%XmediaProfile%--name=XMEDIA-Quic --filter-udp=443 --hostlist=..\lists\list-x-media.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_lemana:repeats=6 --lua-desync=fake:blob=quic_rutube:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
+if /i not "%XmediaMode%"=="disabled" set "XmediaProfile=--name=XMEDIA --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=tls_client_hello %XmediaActions% --new "
+set "XmediaProfile=%XmediaProfile%--name=XMEDIA-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_lemana:repeats=6 --lua-desync=fake:blob=quic_rutube:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
 exit /b 0
 :xmode_actions
 set "TlsAct="
@@ -1148,7 +1309,7 @@ set "TwitterActions=%TlsAct%"
 exit /b 0
 :: CHECK UPDATES SWITCH =================
 :check_updates_switch_status
-chcp 437 > nul
+chcp 437 > nul < nul
 set "checkUpdatesFlag=%~dp0utils\check_updates.enabled"
 if exist "%checkUpdatesFlag%" (
 set "CheckUpdatesStatus=enabled"
@@ -1157,7 +1318,7 @@ set "CheckUpdatesStatus=disabled"
 )
 exit /b
 :check_updates_switch
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 if not exist "%checkUpdatesFlag%" (
 echo Enabling check updates...
@@ -1175,7 +1336,7 @@ goto menu
 :: Each slot writes a UNIQUE .bin, so CDN and Media never interfere.
 :: Applies after service reinstall.
 :replace_active_fakes
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 set "BIN_PATH=%~dp0bin\"
 set "fake_count=0"
@@ -1365,7 +1526,7 @@ cls
 goto replace_active_fakes_prompt
 :: IPSET SWITCH =======================
 :ipset_switch_status
-chcp 437 > nul
+chcp 437 > nul < nul
 set "listFile=%~dp0lists\ipset-all.txt"
 for /f %%i in ('type "%listFile%" 2^>nul ^| find /c /v ""') do set "lineCount=%%i"
 if !lineCount!==0 (
@@ -1380,7 +1541,7 @@ set "IPsetStatus=loaded"
 )
 exit /b
 :ipset_switch
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 set "listFile=%~dp0lists\ipset-all.txt"
 set "backupFile=%listFile%.backup"
@@ -1415,7 +1576,7 @@ pause
 goto menu
 :: IPSET UPDATE =======================
 :ipset_update
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 set "listFile=%~dp0lists\ipset-all.txt"
 set "url=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt"
@@ -1445,7 +1606,7 @@ pause
 goto menu
 :: HOSTS UPDATE =======================
 :hosts_update
-chcp 437 > nul
+chcp 437 > nul < nul
 cls
 set "hostsFile=%SystemRoot%\System32\drivers\etc\hosts"
 set "hostsUrl=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/hosts"
@@ -1502,7 +1663,7 @@ pause
 goto menu
 :: RUN TESTS =============================
 :run_tests
-chcp 437 >nul
+chcp 437 >nul <nul
 cls
 powershell -NoProfile -Command "if ($PSVersionTable -and $PSVersionTable.PSVersion -and $PSVersionTable.PSVersion.Major -ge 3) { exit 0 } else { exit 1 }" >nul 2>&1
 if %errorLevel% neq 0 (
@@ -1580,5 +1741,127 @@ if "%extracted%"=="0" (
 echo Zapret must be extracted from archive first or bin folder not found for some reason
 pause
 exit
+)
+exit /b 0
+:: SERVICE CONTROL HELPERS =============
+:svc_query
+set "Q_NAME=%~1"
+set "SERVICE_STATE="
+set "SVC_QUERY_RC=2"
+set "SVC_QUERY_TMP=%TEMP%\zapret_svc_query_%RANDOM%.tmp"
+set "Q_ATTEMPT=0"
+:svc_query_retry
+set /a Q_ATTEMPT+=1
+sc query "!Q_NAME!" > "!SVC_QUERY_TMP!" 2>nul
+set "Q_RC=!errorlevel!"
+if "!Q_RC!"=="0" goto svc_query_parse
+if "!Q_RC!"=="1060" (
+del /f /q "!SVC_QUERY_TMP!" >nul 2>&1
+set "SVC_QUERY_RC=1"
+exit /b 1
+)
+if !Q_ATTEMPT! LSS 3 (
+ping -n 2 127.0.0.1 >nul
+goto svc_query_retry
+)
+del /f /q "!SVC_QUERY_TMP!" >nul 2>&1
+set "SVC_QUERY_RC=2"
+exit /b 2
+:svc_query_parse
+for /f "usebackq tokens=1-3 delims=: " %%A in ("!SVC_QUERY_TMP!") do if /i "%%A"=="STATE" set "SERVICE_STATE=%%C"
+del /f /q "!SVC_QUERY_TMP!" >nul 2>&1
+if defined SERVICE_STATE (
+set "SVC_QUERY_RC=0"
+exit /b 0
+)
+set "SVC_QUERY_RC=2"
+exit /b 2
+:svc_wait
+set "W_NAME=%~1"
+set "W_TARGET=%~2"
+set /a W_SECONDS=%~3
+if !W_SECONDS! LSS 1 set "W_SECONDS=1"
+for /l %%T in (1,1,!W_SECONDS!) do (
+call :svc_query "!W_NAME!"
+if "!SVC_QUERY_RC!"=="2" exit /b 2
+if /i "!W_TARGET!"=="ABSENT" (
+if "!SVC_QUERY_RC!"=="1" exit /b 0
+) else (
+if "!SVC_QUERY_RC!"=="0" if /i "!SERVICE_STATE!"=="!W_TARGET!" exit /b 0
+if /i "!W_TARGET!"=="STOPPED" if "!SVC_QUERY_RC!"=="1" exit /b 0
+)
+ping -n 2 127.0.0.1 >nul
+)
+call :svc_query "!W_NAME!"
+if "!SVC_QUERY_RC!"=="2" exit /b 2
+if /i "!W_TARGET!"=="ABSENT" (
+if "!SVC_QUERY_RC!"=="1" exit /b 0
+) else (
+if "!SVC_QUERY_RC!"=="0" if /i "!SERVICE_STATE!"=="!W_TARGET!" exit /b 0
+if /i "!W_TARGET!"=="STOPPED" if "!SVC_QUERY_RC!"=="1" exit /b 0
+)
+exit /b 1
+:svc_stop
+set "STOP_NAME=%~1"
+call :svc_query "!STOP_NAME!"
+if "!SVC_QUERY_RC!"=="1" exit /b 0
+if "!SVC_QUERY_RC!"=="2" exit /b 2
+if /i "!SERVICE_STATE!"=="STOPPED" exit /b 0
+echo Stopping service "!STOP_NAME!"...
+sc stop "!STOP_NAME!" >nul 2>&1
+call :svc_wait "!STOP_NAME!" STOPPED 15
+if not errorlevel 1 exit /b 0
+if errorlevel 2 exit /b 2
+echo [WARN] Service did not stop in time. Stopping local winws processes...
+call :svc_kill_local
+call :svc_wait "!STOP_NAME!" STOPPED 10
+if not errorlevel 1 exit /b 0
+exit /b 1
+:svc_delete
+set "DEL_NAME=%~1"
+call :svc_query "!DEL_NAME!"
+if "!SVC_QUERY_RC!"=="1" exit /b 0
+if "!SVC_QUERY_RC!"=="2" exit /b 2
+sc delete "!DEL_NAME!" >nul 2>&1
+call :svc_wait "!DEL_NAME!" ABSENT 15
+if not errorlevel 1 exit /b 0
+exit /b 1
+:svc_kill_local
+if not defined BIN_PATH set "BIN_PATH=%~dp0bin\"
+set "ZAPRET_BIN=!BIN_PATH!"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $b=$env:ZAPRET_BIN; Get-Process -Name winws2,winws -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($b,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch { }; exit 0" >nul 2>&1
+if errorlevel 1 (
+taskkill /IM winws2.exe /F >nul 2>&1
+taskkill /IM winws.exe /F >nul 2>&1
+)
+exit /b 0
+:cleanup_windivert
+tasklist | findstr /I /L /C:"winws.exe" /C:"winws2.exe" >nul
+if !errorlevel!==0 (
+echo [INFO] Another winws process is still running.
+echo Skipping WinDivert cleanup to avoid interrupting another installation.
+exit /b 1
+)
+call :svc_query "WinDivert"
+if "!SVC_QUERY_RC!"=="0" (
+sc stop "WinDivert" >nul 2>&1
+call :svc_wait "WinDivert" STOPPED 5
+sc delete "WinDivert" >nul 2>&1
+call :svc_wait "WinDivert" ABSENT 5
+)
+sc stop "WinDivert14" >nul 2>&1
+sc delete "WinDivert14" >nul 2>&1
+call :svc_wait "WinDivert14" ABSENT 5
+call :svc_query "WinDivert"
+if "!SVC_QUERY_RC!"=="0" (
+echo [WARN] WinDivert is still present after cleanup.
+echo Reboot Windows and try again.
+exit /b 2
+)
+call :svc_query "WinDivert14"
+if "!SVC_QUERY_RC!"=="0" (
+echo [WARN] WinDivert14 is still present after cleanup.
+echo Reboot Windows and try again.
+exit /b 2
 )
 exit /b 0
