@@ -2,8 +2,6 @@ local log = DLOG or print
 
 -- шаблон
 local blobs = {
-    ACTIVE_X_TLS     =  "ACTIVE_X_TLS.bin",
-    ACTIVE_X_QUIC    =  "ACTIVE_X_QUIC.bin",
 	ACTIVE_DISCORD   = "ACTIVE_DISCORD_UDP.bin",
 	ACTIVE_GAME      = "ACTIVE_GAME_UDP.bin",
 	quic_4pda        = "quic_initial_4pda_to.bin",
@@ -31,8 +29,6 @@ local blobs = {
 	tls_google2      = "tls_clienthello_www_google_com_2.bin",
 	tls_google3      = "tls_clienthello_www_google_com_3.bin",
 	tls_sferum       = "tls_clienthello_www_sferum_ru.bin",
-    ACTIVE_X_TLS     = "ACTIVE_X_TLS.bin",
-    ACTIVE_X_QUIC    = "ACTIVE_X_QUIC.bin",
 }
 
 local folders = { "", "bin/" }

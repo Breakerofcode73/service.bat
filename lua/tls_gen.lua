@@ -630,7 +630,9 @@ function fake_tls_clienthello(ctx, desync)
 
     local a = desync.arg
     local size = 0
-    if a.size ~= nil then
+    if a.size == "rnd" or a.size == "random" then
+        size = 500 + rnd_int(900)
+    elseif a.size ~= nil then
         size = tonumber(a.size)
         if not size then error("fake_tls_clienthello: invalid size '" .. tostring(a.size) .. "'") end
     end
