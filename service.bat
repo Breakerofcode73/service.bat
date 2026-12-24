@@ -46,6 +46,11 @@ call :tls_status_twitter
 call :tls_apply
 exit /b
 )
+if "%~1"=="load_orchestration" (
+call :orchestration_status
+call :orchestration_apply
+exit /b
+)
 if "%~1"=="load_user_lists" (
 call :load_user_lists
 exit /b
@@ -296,8 +301,13 @@ call :tls_status_domain
 call :tls_status_ip
 call :tls_status_twitter
 call :tls_apply
+call :orchestration_status
+call :orchestration_apply
 :: fallback for empty placeholders from damaged utils\*.enabled files
-if not defined TwitterActions set "TwitterActions=--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3 --lua-desync=fake:blob=tls_sochi_park:tcp_seq=-10000:tcp_ack=-66000:repeats=6 --lua-desync=multidisorder:pos=1,midsld"
+if not defined TwitterActions set "TwitterActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
+if not defined TwitterPayload set "TwitterPayload=--payload=tls_client_hello"
+if not defined OrchestrationTemplate set "OrchestrationTemplate=--template=orch --new"
+if not defined OrchestrationWFIn set "OrchestrationWFIn="
 if not defined DomainTlsActions set "DomainTlsActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
 if not defined IpTlsActions set "IpTlsActions=%DomainTlsActions%"
 if not defined DiscordStrategyActions set "DiscordStrategyActions=--lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000"
@@ -340,7 +350,10 @@ set "line=!line:%%XcdnProfile%%=%XcdnProfile%!"
 set "line=!line:%%XmediaProfile%%=%XmediaProfile%!"
 set "line=!line:%%DomainTlsActions%%=%DomainTlsActions%!"
 set "line=!line:%%IpTlsActions%%=%IpTlsActions%!"
+set "line=!line:%%TwitterPayload%%=%TwitterPayload%!"
 set "line=!line:%%TwitterActions%%=%TwitterActions%!"
+set "line=!line:%%OrchestrationTemplate%%=%OrchestrationTemplate%!"
+set "line=!line:%%OrchestrationWFIn%%=%OrchestrationWFIn%!"
 if defined line (
 >> "!NEW_ARGS_FILE!" echo !line!
 )
@@ -961,6 +974,7 @@ call :xmedia_status
 call :tls_status_domain
 call :tls_status_ip
 call :tls_status_twitter
+call :orchestration_status
 echo.
 echo   STRATEGIES
 echo.
@@ -971,10 +985,11 @@ echo   4. IP TLS            [!TlsMode_ip!]
 echo   5. Twitter/X         [!TlsMode_twitter!]
 echo   6. X CDN static      [!XcdnMode!]
 echo   7. X Media video     [!XmediaMode!]
+echo   8. Orchestration     [!OrchestrationMode!]
 echo   0. Back
 echo.
 set "StratChoice="
-set /p "StratChoice=Select option (0-7, default: 0): "
+set /p "StratChoice=Select option (0-8, default: 0): "
 if "!StratChoice!"=="1" goto youtube_ws_switch
 if "!StratChoice!"=="2" goto discord_strategy_switch
 if "!StratChoice!"=="3" (
@@ -991,6 +1006,10 @@ goto strategies_menu
 )
 if "!StratChoice!"=="6" goto xcdn_switch
 if "!StratChoice!"=="7" goto xmedia_switch
+if "!StratChoice!"=="8" (
+call :orchestration_switch
+goto strategies_menu
+)
 goto menu
 :: YOUTUBE WS ===========================
 :youtube_ws_status
@@ -1016,7 +1035,7 @@ if not exist "%YoutubeWSFile%" call :save_youtube_ws_settings
 if /i "%YoutubeWSMode%"=="disabled" exit /b 0
 set "YoutubeWSOptions=--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"%ROOT_FWD%lua/wssize-retry.lua""
 if defined YoutubeWSExtra set "YoutubeWSOptions=%YoutubeWSOptions% %YoutubeWSExtra%"
-set "YoutubeWSProfile=--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --lua-desync=wssize_first_retry --lua-desync=wssize_fixer:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --new"
+set "YoutubeWSProfile=--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --lua-desync=wssize_first_retry --lua-desync=wssize_fixer:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --import=orch --new"
 exit /b 0
 :youtube_ws_mode
 set /a YoutubeWSModeCount+=1
@@ -1124,8 +1143,8 @@ if /i "%XcdnReq%"=="fhs" set "XcdnMode=fhs"
 call :xmode_actions %XcdnMode% cdn
 set "XcdnActions=%TlsAct%"
 set "XcdnProfile="
-if /i not "%XcdnMode%"=="disabled" set "XcdnProfile=--name=XCDN --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=tls_client_hello %XcdnActions% --new "
-set "XcdnProfile=%XcdnProfile%--name=XCDN-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_steamcomm:repeats=6 --lua-desync=fake:blob=quic_5ka:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
+if /i not "%XcdnMode%"=="disabled" set "XcdnProfile=--name=XCDN --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=tls_client_hello %XcdnActions% --import=orch --new "
+set "XcdnProfile=%XcdnProfile%--name=XCDN-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-cdn.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_steamcomm:repeats=6 --lua-desync=fake:blob=quic_5ka:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --import=orch --new"
 exit /b 0
 :xmedia_status
 set "XmediaFile=%~dp0utils\xmedia.enabled"
@@ -1144,8 +1163,8 @@ if /i "%XmediaReq%"=="fhs" set "XmediaMode=fhs"
 call :xmode_actions %XmediaMode% media
 set "XmediaActions=%TlsAct%"
 set "XmediaProfile="
-if /i not "%XmediaMode%"=="disabled" set "XmediaProfile=--name=XMEDIA --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=tls_client_hello %XmediaActions% --new "
-set "XmediaProfile=%XmediaProfile%--name=XMEDIA-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_lemana:repeats=6 --lua-desync=fake:blob=quic_rutube:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --new"
+if /i not "%XmediaMode%"=="disabled" set "XmediaProfile=--name=XMEDIA --filter-tcp=80,443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=tls_client_hello %XmediaActions% --import=orch --new "
+set "XmediaProfile=%XmediaProfile%--name=XMEDIA-Quic --filter-udp=443 --hostlist=%ROOT_FWD%lists/list-x-media.txt --import=h --payload=quic_initial --lua-desync=fake:blob=quic_lemana:repeats=6 --lua-desync=fake:blob=quic_rutube:repeats=1 --lua-desync=udplen:increment=32:min=1200:max=1300 --import=orch --new"
 exit /b 0
 :xmode_actions
 set "TlsAct="
@@ -1304,8 +1323,14 @@ call :tls_mode_actions %TlsMode_domain%
 set "DomainTlsActions=%TlsAct%"
 call :tls_mode_actions %TlsMode_ip%
 set "IpTlsActions=%TlsAct%"
-call :tls_mode_actions %TlsMode_twitter%
-set "TwitterActions=%TlsAct%"
+set "TwitterPayload=--payload=tls_client_hello"
+set "TwitterActions="
+if /i "%TlsMode_twitter%"=="tls-fake" set "TwitterActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
+if /i "%TlsMode_twitter%"=="tls-fakedsplit" set "TwitterActions=--lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6 --lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000 --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6"
+if /i "%TlsMode_twitter%"=="tls-split" set "TwitterPayload=--payload=tls_client_hello,http_req"
+if /i "%TlsMode_twitter%"=="tls-split" set "TwitterActions=--lua-desync=split_handshake:mode=sni:disorder=1"
+if /i "%TlsMode_twitter%"=="tls-fsplit" set "TwitterPayload=--payload=tls_client_hello,http_req"
+if /i "%TlsMode_twitter%"=="tls-fsplit" set "TwitterActions=--lua-desync=fake_split_handshake:mode=sni:fake_mode=len:disorder=1:fake_repeats=2:fake_ttl=8:ip_id=zero:tcp_ts=-600000"
 exit /b 0
 :: CHECK UPDATES SWITCH =================
 :check_updates_switch_status
@@ -1864,4 +1889,63 @@ echo [WARN] WinDivert14 is still present after cleanup.
 echo Reboot Windows and try again.
 exit /b 2
 )
+exit /b 0
+:: ORCHESTRATION ==========================================
+:orchestration_status
+set "OrchestrationFile=%~dp0utils\orchestration.enabled"
+set "OrchestrationMode=disabled"
+if not exist "%OrchestrationFile%" exit /b 0
+set "OrchestrationLine="
+set /p "OrchestrationLine="<"%OrchestrationFile%"
+if /i "%OrchestrationLine%"=="mode=circular" set "OrchestrationMode=circular"
+if /i "%OrchestrationLine%"=="mode=condition" set "OrchestrationMode=condition"
+if /i "%OrchestrationLine%"=="mode=per_instance_condition" set "OrchestrationMode=per_instance_condition"
+if /i "%OrchestrationLine%"=="mode=stopif" set "OrchestrationMode=stopif"
+if /i "%OrchestrationLine%"=="mode=repeater" set "OrchestrationMode=repeater"
+exit /b 0
+:orchestration_apply
+call :orchestration_status
+set "OrchChain=--payload=tls_client_hello --lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6:strategy=1:cond=cond_true --lua-desync=fake:blob=tls_4pda:tcp_ts=-600000:repeats=6:strategy=1:cond=cond_true --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6:strategy=1:cond=cond_true --payload=tls_client_hello --lua-desync=fake:blob=stun:tcp_ts=-600000:repeats=6:strategy=2:cond=cond_true --lua-desync=fakedsplit_disorder_safe:pos=1,sld+1,midsld+1,endhost-4:repeats=2:ip_id=zero:tcp_ts=-600000:strategy=2:cond=cond_true --payload=http_req --lua-desync=fake:blob=tls_sferum:tcp_ts=-600000:repeats=6:strategy=2:cond=cond_true --payload=tls_client_hello,http_req --lua-desync=split_handshake:mode=sni:disorder=1:strategy=3:cond=cond_true --lua-desync=fake_split_handshake:mode=sni:fake_mode=len:disorder=1:fake_repeats=2:fake_ttl=8:ip_id=zero:tcp_ts=-600000:strategy=4:cond=cond_true"
+set "OrchestrationWFIn="
+set "OrchestrationTemplate=--template=orch --new"
+if /i "%OrchestrationMode%"=="circular" set "OrchestrationTemplate=--template=orch --out-range=-s34228 --in-range=-s5556 --lua-desync=circular:fails=3:time=60 --in-range=x %OrchChain% --new"
+if /i "%OrchestrationMode%"=="circular" set "OrchestrationWFIn=--wf-tcp-in=80,443"
+if /i "%OrchestrationMode%"=="condition" set "OrchestrationTemplate=--template=orch --out-range=a --in-range=x --lua-desync=condition:iff=cond_true %OrchChain% --new"
+if /i "%OrchestrationMode%"=="per_instance_condition" set "OrchestrationTemplate=--template=orch --out-range=a --in-range=x --lua-desync=per_instance_condition %OrchChain% --new"
+if /i "%OrchestrationMode%"=="stopif" set "OrchestrationTemplate=--template=orch --out-range=a --in-range=x --lua-desync=stopif:iff=cond_false %OrchChain% --new"
+if /i "%OrchestrationMode%"=="repeater" set "OrchestrationTemplate=--template=orch --out-range=a --in-range=x --lua-desync=repeater:repeats=2:instances=2 %OrchChain% --new"
+exit /b 0
+:orchestration_switch
+cls
+call :orchestration_status
+echo.
+echo   ORCHESTRATION template for all profiles [!OrchestrationMode!]
+echo.
+echo   0. disabled                  empty template, no changes
+echo   1. circular                  rotate TLS strategies on failures
+echo   2. condition                 execute conditional instances (cond_true)
+echo   3. per_instance_condition    per-instance cond_true
+echo   4. stopif                    stop condition (cond_false = no-op)
+echo   5. repeater                  repeat instances (2x)
+echo.
+set "OrchChoice="
+set /p "OrchChoice=Select option (0-5, default: 0): "
+if not defined OrchChoice exit /b 0
+set "OrchChosen="
+if "!OrchChoice!"=="0" set "OrchChosen=disabled"
+if "!OrchChoice!"=="1" set "OrchChosen=circular"
+if "!OrchChoice!"=="2" set "OrchChosen=condition"
+if "!OrchChoice!"=="3" set "OrchChosen=per_instance_condition"
+if "!OrchChoice!"=="4" set "OrchChosen=stopif"
+if "!OrchChoice!"=="5" set "OrchChosen=repeater"
+if not defined OrchChosen (
+echo Invalid option.
+pause
+exit /b 0
+)
+set "OrchestrationMode=!OrchChosen!"
+> "%~dp0utils\orchestration.enabled" echo mode=!OrchestrationMode!
+call :orchestration_apply
+echo Orchestration mode: !OrchestrationMode!
+pause
 exit /b 0
